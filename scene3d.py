@@ -451,9 +451,11 @@ def shot_title(sc, p, f0, f1):
     t = link(sc, bpy.data.objects.new("title", cu)); t.rotation_euler = (math.radians(90), 0, 0); t.location = (0, 0, 0.55)
     m, b = emissive("title", ACCENT, 1.0); b.inputs["Metallic"].default_value = 0.6; b.inputs["Roughness"].default_value = 0.25
     cu.materials.append(m)
-    est_w = 0.25 * max(len(l) for l in lines)           # measured: Inter Black caps in Blender units
-    est_h = 0.3 * len(lines)
-    s = min(2.9 / est_w, 2.6 / est_h); t.scale = (s, s, s)
+    dg = sc.view_layers[0].depsgraph; dg.update()       # measure the real text size
+    bb = [Vector(c) for c in t.evaluated_get(dg).bound_box]
+    tw = max(v.x for v in bb) - min(v.x for v in bb); th = max(v.y for v in bb) - min(v.y for v in bb)
+    s = min(2.7 / max(tw, 0.1), 2.4 / max(th, 0.1)); t.scale = (s, s, s)
+    print(f"TITLE size {tw:.2f}x{th:.2f} -> scale {s:.2f}", flush=True)
     sun(sc, 3.0, rot=(0.6, 0.4, 0.5))
     li = bpy.data.lights.new("rim", "AREA"); li.energy = 400; li.size = 4
     rl = link(sc, bpy.data.objects.new("rim", li)); rl.location = (0, 3, 3); rl.rotation_euler = (math.radians(-130), 0, 0)
@@ -462,7 +464,7 @@ def shot_title(sc, p, f0, f1):
     t.rotation_euler = (math.radians(90), 0, math.radians(-8)); t.keyframe_insert("rotation_euler", frame=f1)
     t.scale = (s * 0.6,) * 3; t.keyframe_insert("scale", frame=f0)
     t.scale = (s,) * 3; t.keyframe_insert("scale", frame=f0 + int(FPS * 0.4))
-    cam_move(cam, f0, f1, (0, -9.5, 0), (0, -8.0, 0))
+    cam_move(cam, f0, f1, (0, -9.4, 0), (0, -8.8, 0))
 
 SHOTS = {"earth": shot_earth, "space": shot_space, "ocean": shot_ocean, "night": shot_night,
          "city": shot_city, "impact": shot_impact, "title": shot_title}
