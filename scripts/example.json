@@ -1,0 +1,23 @@
+{
+  "id": "octopus-three-hearts",
+  "title": "Octopuses Have THREE Hearts 🐙 #shorts",
+  "description": "An octopus has three hearts, blue blood, and a brain in every arm. Here's why.\n\n#shorts #octopus #animalfacts #science",
+  "tags": ["octopus", "animal facts", "ocean", "science", "shorts"],
+  "accent": "#ff5c8a",
+  "scenes": [
+    {"say": "An octopus has three hearts. And that's not even the weirdest part.",
+     "visual": {"type": "headline", "text": "3 Hearts", "sub": "not even the weirdest part"}},
+    {"say": "Two hearts pump blood through the gills. The third pumps it to the rest of the body.",
+     "visual": {"type": "list", "title": "The hearts", "items": ["Gill heart #1", "Gill heart #2", "Body heart"]}},
+    {"say": "Here's the catch. When an octopus swims, that body heart stops beating.",
+     "visual": {"type": "headline", "text": "It stops", "sub": "every time it swims"}},
+    {"say": "That's why octopuses prefer crawling. Swimming literally exhausts them.",
+     "visual": {"type": "headline", "text": "Crawl > Swim", "sub": "swimming wears them out"}},
+    {"say": "Their blood is blue, thanks to copper instead of iron.",
+     "visual": {"type": "headline", "text": "Blue blood", "sub": "copper, not iron"}},
+    {"say": "And they have around five hundred million neurons, most of them in their arms.",
+     "visual": {"type": "number", "to": 500000000, "suffix": "", "sub": "neurons, mostly in the arms"}},
+    {"say": "So each arm can basically think for itself. Follow for more facts that sound fake.",
+     "visual": {"type": "headline", "text": "Arms that think", "sub": "follow for more"}}
+  ]
+}
