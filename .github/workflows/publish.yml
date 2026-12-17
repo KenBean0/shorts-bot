@@ -8,13 +8,13 @@ permissions:
 concurrency: publish
 jobs:
   publish:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg blender libegl1 libgl1-mesa-dri libegl-mesa0
       - uses: actions/cache@v4
         with: { path: models, key: kokoro-v1.0 }
       - name: Download voice model

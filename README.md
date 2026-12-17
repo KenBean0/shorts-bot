@@ -1,6 +1,6 @@
 # shorts-bot
 
-A faceless YouTube Shorts channel that runs itself: 3 Shorts a day, free voice, no stock footage.
+Faceless 3D "what if" Shorts that make and upload themselves: 3 a day, free voice, 3D scenes rendered in Blender.
 
 ## How it works
 1. **Daily writer (Claude scheduled task).** Takes the next ideas from `ideas.md`, writes 3 scripts
@@ -20,14 +20,21 @@ A faceless YouTube Shorts channel that runs itself: 3 Shorts a day, free voice, 
    Until it passes, API uploads are locked to private.
 
 ## Script rules (for the daily writer)
-- Format: see `scripts/example.json`. Visual types: `headline` (text + sub), `number` (counts up to `to`),
-  `list` (title + up to 4 items). Add `"publish_at": "YYYY-MM-DDTHH:MM:00Z"`.
+- Format: see `scripts/example.json`. Each scene has `say` (narration) and `visual` (a 3D shot).
+  Shot types and events are listed at the top of `scene3d.py`: earth, space, ocean, night, city, impact, title.
+  Pick the shot that best shows each line; use `title` (3D text, 2-5 words) when nothing fits.
+  Use an event (moon_vanish, tide_out, flood, ...) in at least 2 scenes so things visibly happen.
+  Add `"publish_at": "YYYY-MM-DDTHH:MM:00Z"`.
 - 25–45 seconds of narration: about 6–8 scenes of 1–2 short sentences each.
 - Scene 1 is the hook: a surprising claim in under 2 seconds, no intro or greeting.
 - Every video must teach or show something specific and true. Check facts, don't invent numbers.
-- Headlines are 1–4 words. Last scene ends with a short call to action.
+- Last scene ends with a short call to action ("Follow for more what ifs.").
 - Never reuse a topic that is already in `scripts/posted/`.
 - Title under 70 characters plus `#shorts`, description of 2–3 sentences plus 3–5 hashtags.
 
 ## Make one by hand
-    python3 render.py scripts/example.json   # -> out/<id>/short.mp4
+    sudo apt-get install -y blender ffmpeg libegl1 libgl1-mesa-dri
+    pip install -r requirements.txt   # plus the two Kokoro model files in models/ (see the workflow)
+    python3 render.py scripts/example.json   # -> out/<id>/short.mp4 (about 15 min on 4 CPU cores)
+
+Add a new kind of shot by writing a `shot_<name>` function in `scene3d.py` and adding it to `SHOTS`.
