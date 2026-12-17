@@ -1,0 +1,24 @@
+{
+  "id": "jaws-broken-shark",
+  "title": "The Broken Shark That Made Jaws a Classic 🦈 #shorts",
+  "description": "Jaws' mechanical shark kept breaking down, so Spielberg hid it, and that accident made the movie terrifying.\n\n#shorts #jaws #moviefacts #spielberg #behindthescenes",
+  "tags": ["jaws", "movie facts", "spielberg", "behind the scenes", "movie trivia", "shorts"],
+  "accent": "#ffb000",
+  "category": "1",
+  "scenes": [
+    {"say": "The scariest shark in movie history barely worked.",
+     "visual": {"type": "headline", "text": "It barely worked", "sub": "Jaws, 1975"}},
+    {"say": "The crew nicknamed the mechanical shark Bruce, after Spielberg's lawyer.",
+     "visual": {"type": "headline", "text": "Meet Bruce", "sub": "named after Spielberg's lawyer"}},
+    {"say": "But Bruce was tested in fresh water. In the salty ocean, it kept breaking down.",
+     "visual": {"type": "list", "title": "The problem", "items": ["Tested in fresh water", "Filmed in salt water", "Constant breakdowns"]}},
+    {"say": "The shoot was planned for fifty five days. It took one hundred fifty nine.",
+     "visual": {"type": "number", "to": 159, "suffix": " days", "sub": "planned: 55"}},
+    {"say": "So Spielberg did something genius. He hid the shark, and let the music and the yellow barrels do the work.",
+     "visual": {"type": "headline", "text": "Hide the shark", "sub": "let the audience imagine it"}},
+    {"say": "The result? Jaws became the first true summer blockbuster.",
+     "visual": {"type": "headline", "text": "First blockbuster", "sub": "summer 1975"}},
+    {"say": "Sometimes what you don't see is scarier. Follow for more movie secrets.",
+     "visual": {"type": "headline", "text": "Less is more", "sub": "follow for movie secrets"}}
+  ]
+}
