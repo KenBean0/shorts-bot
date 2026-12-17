@@ -15,6 +15,13 @@ Shot types and their params (all optional except "shot"):
   city      aerial city. time: day|night  event: none|flood|blackout|lights_on
   impact    asteroid hits Earth. (no params)
   title     big 3D text. text: "..."   (falls back for unknown shot types)
+  underwater  coral reef, fish, a distant whale. event: none|clear (murky -> crystal clear)|murky
+  insects   ground-level ants and beetles in grass. event: none|grow  factor: 2  count: 7
+  pets      dog and cat in a living room. who: dog|cat|both  event: none|talk  bubble: "short line"
+  crowd     plaza full of people. event: none|jump|float (gravity flips; seconds: 3)|vanish_all_but_one
+  chat      phone with a group chat. title: "Group name"
+            messages: [{"from": "Napoleon", "text": "..."}, ...]  (max 5, short texts; first sender = right side)
+  fire      forest. event: none|ignite (flames spread, smoke, sky darkens)
 Event timing: "at" = fraction of the shot (default 0.45).
 """
 import bpy, json, math, os, random, sys
@@ -25,6 +32,8 @@ SPEC = json.load(open(argv[0])); OUT = argv[1]
 FPS, RW, RH = SPEC.get("fps", 24), SPEC.get("width", 720), SPEC.get("height", 1280)
 ACCENT = tuple(c / 255 for c in SPEC.get("accent", [255, 204, 0]))
 FONT = SPEC.get("font")
+F_BOLD = FONT.replace("Black", "Bold") if FONT else None
+F_SEMI = FONT.replace("Black", "SemiBold") if FONT else None
 
 # ------------------------------------------------------------------ helpers
 def new_scene(name):
@@ -466,8 +475,488 @@ def shot_title(sc, p, f0, f1):
     t.scale = (s,) * 3; t.keyframe_insert("scale", frame=f0 + int(FPS * 0.4))
     cam_move(cam, f0, f1, (0, -9.4, 0), (0, -8.8, 0))
 
+# ------------------------------------------------------------------ building blocks for new shots
+import bmesh
+
+def pmat(name, color, rough=0.5, metal=0.0, emit=0.0):
+    m, N, L = mat(name); b = N["Principled BSDF"]
+    b.inputs["Base Color"].default_value = (*color, 1); b.inputs["Roughness"].default_value = rough
+    b.inputs["Metallic"].default_value = metal
+    if emit:
+        b.inputs["Emission Color"].default_value = (*color, 1); b.inputs["Emission Strength"].default_value = emit
+    return m
+
+def _mesh_ob(sc, name, bm, m=None, smooth=True):
+    if smooth:
+        for f in bm.faces: f.smooth = True
+    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    ob = link(sc, bpy.data.objects.new(name, me))
+    if m: ob.data.materials.append(m)
+    return ob
+
+def blob(sc, name, r, loc=(0, 0, 0), scale=(1, 1, 1), m=None, parent=None, seg=24):
+    bm = bmesh.new(); bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=seg // 2, radius=r)
+    ob = _mesh_ob(sc, name, bm, m); ob.location = loc; ob.scale = scale
+    if parent: ob.parent = parent
+    return ob
+
+def cone(sc, name, r1, r2, depth, loc=(0, 0, 0), rot=(0, 0, 0), m=None, parent=None, seg=16, smooth=True):
+    bm = bmesh.new(); bmesh.ops.create_cone(bm, cap_ends=True, segments=seg, radius1=r1, radius2=r2, depth=depth)
+    ob = _mesh_ob(sc, name, bm, m, smooth); ob.location = loc; ob.rotation_euler = rot
+    if parent: ob.parent = parent
+    return ob
+
+def empty(sc, name, loc=(0, 0, 0)):
+    ob = link(sc, bpy.data.objects.new(name, None)); ob.location = loc; return ob
+
+def boxm(sc, name, loc, size, m=None, bevel=0.0, parent=None):
+    ob = cube(sc, name, loc, size)
+    if m: ob.data.materials.append(m)
+    if bevel:
+        bv = ob.modifiers.new("bv", "BEVEL"); bv.width = bevel; bv.segments = 4
+    if parent: ob.parent = parent
+    return ob
+
+def text_ob(sc, body, size, loc, color=(1, 1, 1), font=None, align="CENTER", emit=0.0, rot=(math.radians(90), 0, 0), parent=None):
+    cu = bpy.data.curves.new("t", "FONT"); cu.body = body; cu.size = size; cu.align_x = align; cu.align_y = "CENTER"
+    f = font or FONT
+    if f and os.path.exists(f): cu.font = bpy.data.fonts.load(f, check_existing=True)
+    ob = link(sc, bpy.data.objects.new("t", cu)); ob.location = loc; ob.rotation_euler = rot
+    cu.materials.append(pmat("txt", color, 0.5, 0, emit))
+    if parent: ob.parent = parent
+    return ob
+
+def wrap_text(s, n):
+    out, cur = [], ""
+    for w in s.split():
+        if cur and len(cur) + len(w) + 1 > n: out.append(cur); cur = w
+        else: cur = (cur + " " + w).strip()
+    if cur: out.append(cur)
+    return "\n".join(out)
+
+def noise_mod(ob, path, index, scale=4.0, strength=0.3, phase=None, data=None):
+    tgt = data or ob
+    if index < 0: tgt.keyframe_insert(path, frame=1)
+    else: tgt.keyframe_insert(path, index=index, frame=1)
+    for fc in tgt.animation_data.action.fcurves:
+        if fc.data_path == path and fc.array_index == max(index, 0) and not any(m.type == "NOISE" for m in fc.modifiers):
+            mod = fc.modifiers.new("NOISE"); mod.scale = scale; mod.strength = strength
+            mod.phase = phase if phase is not None else random.uniform(0, 100)
+
+def cycle_keys(ob, path, index, frames_vals):
+    for fr, v in frames_vals:
+        vec = getattr(ob, path); vec[index] = v; ob.keyframe_insert(path, index=index, frame=fr)
+    for fc in ob.animation_data.action.fcurves:
+        if fc.data_path == path and fc.array_index == index and not fc.modifiers:
+            fc.modifiers.new("CYCLES")
+
+def day_ground(sc, color=(0.18, 0.3, 0.1), size=300):
+    g = plane(sc, "ground", size, (0, 0, 0))
+    m, N, L = mat("ground"); b = N["Principled BSDF"]
+    nz = node(N, "ShaderNodeTexNoise", Scale=0.4, Detail=6.0)
+    rc = ramp(N, [(0.3, tuple(c * 0.7 for c in color)), (0.7, color)])
+    L.new(nz.outputs["Fac"], rc.inputs[0]); L.new(rc.outputs[0], b.inputs["Base Color"])
+    b.inputs["Roughness"].default_value = 0.95; g.data.materials.append(m)
+    return g
+
+SKIN = [(0.94, 0.75, 0.6), (0.8, 0.57, 0.42), (0.55, 0.37, 0.25), (0.36, 0.23, 0.15)]
+SHIRTS = [(0.8, 0.15, 0.15), (0.15, 0.35, 0.8), (0.95, 0.75, 0.1), (0.15, 0.6, 0.3), (0.9, 0.9, 0.9),
+          (0.5, 0.2, 0.6), (0.95, 0.45, 0.1), (0.1, 0.1, 0.12)]
+_matcache = {}
+def cmat(color, rough=0.6, emit=0.0):
+    k = (tuple(round(c, 3) for c in color), rough, emit)
+    if k not in _matcache: _matcache[k] = pmat("c", color, rough, 0, emit)
+    return _matcache[k]
+
+def person(sc, loc, shirt=None, skin=None, rng=random):
+    root = empty(sc, "person", loc); root.rotation_euler[2] = rng.uniform(-0.6, 0.6)
+    sh = cmat(shirt or rng.choice(SHIRTS)); sk = cmat(skin or rng.choice(SKIN))
+    pants = cmat(rng.choice([(0.1, 0.12, 0.25), (0.2, 0.2, 0.2), (0.35, 0.28, 0.2)]))
+    blob(sc, "torso", 0.24, (0, 0, 1.05), (1, 0.65, 1.45), sh, root, 16)
+    blob(sc, "head", 0.17, (0, 0, 1.58), (1, 1, 1.08), sk, root, 16)
+    blob(sc, "hair", 0.175, (0, 0.02, 1.63), (1.02, 1.02, 0.8), cmat(rng.choice([(0.05, 0.03, 0.02), (0.3, 0.18, 0.08), (0.6, 0.45, 0.2)])), root, 12)
+    for sx in (-1, 1):
+        cone(sc, "leg", 0.085, 0.07, 0.75, (0.1 * sx, 0, 0.38), m=pants, parent=root, seg=10)
+        cone(sc, "arm", 0.06, 0.05, 0.62, (0.3 * sx, 0, 1.08), (0, 0.15 * sx, 0), sh, root, 10)
+    return root
+
+# ------------------------------------------------------------------ new shots
+def shot_crowd(sc, p, f0, f1):
+    """Plaza full of people. event: none|jump|float|vanish_all_but_one"""
+    sky_world(sc, sun_elev=math.radians(40), sun_rot=math.radians(70), strength=0.35)
+    sun(sc, 2.5, rot=(math.radians(45), 0, math.radians(30)))
+    day_ground(sc, (0.2, 0.19, 0.18))
+    rng = random.Random(11)
+    people = []
+    for ix in range(-8, 9):
+        for iy in range(-6, 14):
+            if rng.random() < 0.3: continue
+            people.append(person(sc, (ix * 1.3 + rng.uniform(-0.4, 0.4), iy * 1.3 + rng.uniform(-0.4, 0.4), 0), rng=rng))
+    hero = min(people, key=lambda o: o.location.length)
+    ev = p.get("event", "none"); at = f0 + int((f1 - f0) * p.get("at", 0.4))
+    cam, tgt = camera(sc, (0, -16, 9), target=(0, 3, 1), lens=30)
+    cam_move(cam, f0, f1, (2, -17, 9.5), (-1, -13, 7))
+    if ev == "jump":
+        for o in people:
+            z0 = 0; d = rng.uniform(-1, 1)
+            for fr, z in ((at - 4, 0), (at - 1, -0.12), (at + int(FPS * 0.3), 0.75), (at + int(FPS * 0.6), 0), (at + int(FPS * 0.7), -0.06), (at + int(FPS * 0.8), 0)):
+                o.location.z = z; o.keyframe_insert("location", index=2, frame=fr + int(d))
+        sw = plane(sc, "shock", 1, (0, 3, 0.02)); smat = pmat("dust", (0.8, 0.75, 0.65), 1); smat.blend_method = "BLEND"
+        sw.data.materials.append(smat); sw.scale = (0.01,) * 3; sw.keyframe_insert("scale", frame=at + int(FPS * 0.6))
+        sw.scale = (40, 40, 1); sw.keyframe_insert("scale", frame=min(f1, at + int(FPS * 2)))
+    elif ev == "float":
+        dur = int(FPS * p.get("seconds", 3))
+        for o in people:
+            h = rng.uniform(2.5, 6)
+            o.keyframe_insert("location", index=2, frame=at); o.keyframe_insert("rotation_euler", frame=at)
+            o.location.z = h; o.rotation_euler[0] += rng.uniform(-1.2, 1.2); o.rotation_euler[1] += rng.uniform(-1.2, 1.2)
+            o.keyframe_insert("location", index=2, frame=at + dur); o.keyframe_insert("rotation_euler", frame=at + dur)
+            o.location.z = 0; o.keyframe_insert("location", index=2, frame=at + dur + int(FPS * 0.6))
+            o.rotation_euler[0] = 0; o.rotation_euler[1] = 0; o.keyframe_insert("rotation_euler", frame=at + dur + int(FPS * 0.6))
+        cam_move(cam, f0, f1, (2, -18, 6), (0, -16, 11))
+    elif ev == "vanish_all_but_one":
+        for o in people:
+            if o is hero: continue
+            fr = at + int(rng.uniform(0, 0.7) * (f1 - at))
+            o.keyframe_insert("scale", frame=fr); o.scale = (0.001,) * 3; o.keyframe_insert("scale", frame=fr + 3)
+        cam.keyframe_insert("location", frame=at)
+        cam.location = (0.5, -5, 2.2); cam.keyframe_insert("location", frame=f1)
+        tgt.location = hero.location + Vector((0, 0, 1.2))
+
+def insect(sc, loc, kind, rng, s=1.0):
+    root = empty(sc, "bug", loc); root.scale = (s,) * 3
+    if kind == "beetle":
+        shell = cmat(rng.choice([(0.05, 0.25, 0.1), (0.45, 0.05, 0.05), (0.1, 0.1, 0.35)]), 0.2)
+        blob(sc, "abd", 0.5, (0, -0.35, 0.45), (0.8, 1.1, 0.55), shell, root)
+        blob(sc, "head", 0.22, (0, 0.45, 0.38), (1, 0.9, 0.8), cmat((0.03, 0.03, 0.03), 0.3), root)
+    else:
+        body = cmat((0.12, 0.04, 0.02), 0.25)
+        blob(sc, "abd", 0.4, (0, -0.75, 0.5), (0.8, 1.15, 0.8), body, root)
+        blob(sc, "thx", 0.2, (0, -0.1, 0.45), (0.8, 1.4, 0.8), body, root)
+        blob(sc, "head", 0.27, (0, 0.45, 0.5), (1, 0.9, 0.85), body, root)
+    leg_m = cmat((0.05, 0.03, 0.02), 0.4)
+    legs = []
+    for i, yy in enumerate((0.15, -0.1, -0.35)):
+        for sx in (-1, 1):
+            lg = cone(sc, "leg", 0.04, 0.02, 0.9, (0.35 * sx, yy, 0.3), (0, math.radians(55) * sx, 0), leg_m, root, 8)
+            ph = (i + (sx > 0)) % 2
+            cycle_keys(lg, "rotation_euler", 0, [(1 + ph * 4, -0.35), (5 + ph * 4, 0.35), (9 + ph * 4, -0.35)])
+    for sx in (-1, 1):
+        cone(sc, "ant", 0.015, 0.01, 0.7, (0.12 * sx, 0.8, 0.75), (math.radians(-50), math.radians(20) * sx, 0), leg_m, root, 6)
+    for sx in (-1, 1):
+        blob(sc, "eye", 0.06, (0.17 * sx, 0.62, 0.58), m=cmat((0.0, 0.0, 0.0), 0.05), parent=root, seg=10)
+    return root
+
+def shot_insects(sc, p, f0, f1):
+    """Ground-level close-up of ants and beetles. event: none|grow  factor: 2"""
+    sky_world(sc, sun_elev=math.radians(30), sun_rot=math.radians(120), strength=0.5)
+    sun(sc, 3.5, rot=(math.radians(50), 0, math.radians(140)))
+    day_ground(sc, (0.3, 0.22, 0.12))
+    rng = random.Random(5)
+    gm = [cmat((0.06, 0.2 + rng.uniform(0, 0.08), 0.04), 0.7) for _ in range(3)]
+    for _ in range(260):
+        x, y = rng.uniform(-9, 9), rng.uniform(-3, 18)
+        if abs(x) < 2.5 and -1 < y < 6: continue
+        h = rng.uniform(1.0, 3.0)
+        g = cone(sc, "grass", 0.06, 0.0, h, (x, y, h / 2), (rng.uniform(-0.25, 0.25), rng.uniform(-0.25, 0.25), 0), rng.choice(gm), seg=4, smooth=False)
+    for _ in range(14):
+        r = rng.uniform(0.2, 0.7)
+        blob(sc, "pebble", r, (rng.uniform(-6, 6), rng.uniform(0, 14), r * 0.3), (1, rng.uniform(0.7, 1.2), 0.6), cmat((0.4, 0.38, 0.35), 0.8), seg=12)
+    bugs = []
+    for i in range(int(p.get("count", 7))):
+        kind = "beetle" if i % 3 == 2 else "ant"
+        b = insect(sc, (rng.uniform(-2.2, 2.2), rng.uniform(-0.5, 6), 0), kind, rng, rng.uniform(0.8, 1.1))
+        b.rotation_euler[2] = rng.uniform(-0.6, 0.6) + math.pi * (rng.random() < 0.3)
+        d = Vector((-math.sin(b.rotation_euler[2]), math.cos(b.rotation_euler[2]), 0)) * (f1 - f0) / FPS * 0.6
+        b.keyframe_insert("location", frame=f0); b.location += d; b.keyframe_insert("location", frame=f1)
+        for fc in b.animation_data.action.fcurves:
+            for k in fc.keyframe_points: k.interpolation = "LINEAR"
+        bugs.append(b)
+    cam, tgt = camera(sc, (0.6, -5.5, 1.6), target=(0, 3, 0.4), lens=28)
+    cam_move(cam, f0, f1, (0.8, -6.0, 1.7), (0.2, -4.6, 1.4))
+    if p.get("event") == "grow":
+        at = f0 + int((f1 - f0) * p.get("at", 0.35)); k = p.get("factor", 2.0)
+        for b in bugs:
+            s0 = b.scale[0]; b.keyframe_insert("scale", frame=at)
+            b.scale = (s0 * k * 1.08,) * 3; b.keyframe_insert("scale", frame=at + int(FPS * 0.5))
+            b.scale = (s0 * k,) * 3; b.keyframe_insert("scale", frame=at + int(FPS * 0.7))
+        cam.keyframe_insert("location", frame=at)
+        cam.location = (0.4, -9, 3.0); cam.keyframe_insert("location", frame=at + int(FPS * 0.8))
+
+def pet(sc, kind, loc, rng):
+    root = empty(sc, kind, loc)
+    if kind == "dog":
+        fur = cmat((0.62, 0.4, 0.2), 0.8); dark = cmat((0.3, 0.18, 0.08), 0.8)
+        blob(sc, "body", 0.55, (0, 0, 0.85), (0.8, 1.4, 0.75), fur, root)
+        head = empty(sc, "headpivot", (0, 0.75, 1.35)); head.parent = root
+        blob(sc, "head", 0.4, (0, 0, 0), (1, 1, 0.95), fur, head)
+        blob(sc, "snout", 0.2, (0, 0.38, -0.08), (0.9, 1.1, 0.7), cmat((0.85, 0.7, 0.5), 0.8), head)
+        blob(sc, "nose", 0.07, (0, 0.6, -0.02), m=cmat((0.02, 0.02, 0.02), 0.2), parent=head, seg=10)
+        jaw = empty(sc, "jaw", (0, 0.22, -0.2)); jaw.parent = head
+        blob(sc, "lowjaw", 0.16, (0, 0.18, -0.02), (0.85, 1.1, 0.4), cmat((0.85, 0.7, 0.5), 0.8), jaw)
+        blob(sc, "tongue", 0.09, (0, 0.18, 0.04), (0.8, 1.2, 0.3), cmat((0.85, 0.25, 0.3), 0.4), jaw, 10)
+        for sx in (-1, 1):
+            blob(sc, "ear", 0.2, (0.33 * sx, -0.05, 0.05), (0.35, 0.6, 1.2), dark, head)
+            cone(sc, "leg", 0.12, 0.1, 0.7, (0.3 * sx, 0.5, 0.35), m=fur, parent=root, seg=10)
+            cone(sc, "leg", 0.12, 0.1, 0.7, (0.3 * sx, -0.5, 0.35), m=fur, parent=root, seg=10)
+        tail = cone(sc, "tail", 0.07, 0.03, 0.6, (0, -0.85, 1.15), (math.radians(-40), 0, 0), fur, root, 8)
+        cycle_keys(tail, "rotation_euler", 1, [(1, -0.5), (5, 0.5), (9, -0.5)])
+        eye_y, eye_z, eye_x = 0.3, 0.12, 0.15
+    else:
+        fur = cmat((0.35, 0.35, 0.38), 0.8)
+        blob(sc, "body", 0.42, (0, 0, 0.6), (0.75, 1.2, 0.8), fur, root)
+        head = empty(sc, "headpivot", (0, 0.45, 1.1)); head.parent = root
+        blob(sc, "head", 0.32, (0, 0, 0), (1.05, 0.95, 0.9), fur, head)
+        blob(sc, "muzzle", 0.12, (0, 0.27, -0.08), (1.1, 0.6, 0.6), cmat((0.85, 0.85, 0.85), 0.8), head)
+        blob(sc, "nose", 0.04, (0, 0.33, -0.02), m=cmat((0.8, 0.4, 0.45), 0.4), parent=head, seg=10)
+        jaw = empty(sc, "jaw", (0, 0.2, -0.15)); jaw.parent = head
+        blob(sc, "lowjaw", 0.09, (0, 0.06, 0), (1, 0.8, 0.45), cmat((0.85, 0.85, 0.85), 0.8), jaw, 10)
+        for sx in (-1, 1):
+            cone(sc, "ear", 0.13, 0.0, 0.28, (0.2 * sx, -0.02, 0.3), (0, math.radians(18) * sx, 0), fur, head, 4, False)
+            cone(sc, "leg", 0.08, 0.07, 0.5, (0.2 * sx, 0.3, 0.25), m=fur, parent=root, seg=10)
+        tail = cone(sc, "tail", 0.05, 0.04, 0.9, (0, -0.5, 1.0), (math.radians(-20), 0, 0), fur, root, 8)
+        cycle_keys(tail, "rotation_euler", 1, [(1, -0.3), (12, 0.3), (23, -0.3)])
+        eye_y, eye_z, eye_x = 0.24, 0.08, 0.13
+    for sx in (-1, 1):
+        e = blob(sc, "eye", 0.085, (eye_x * sx, eye_y, eye_z), m=cmat((0.95, 0.95, 0.95), 0.2), parent=head, seg=12)
+        blob(sc, "pupil", 0.05, (eye_x * sx, eye_y + 0.06, eye_z), m=cmat((0.02, 0.02, 0.02), 0.1), parent=head, seg=10)
+    return root, head, jaw
+
+def bubble(sc, text, loc, scale=1.0):
+    root = empty(sc, "bubble", loc); root.rotation_euler = (math.radians(90), 0, 0)
+    body = text if len(text) < 60 else text[:57] + "..."
+    wrapped = wrap_text(body, 16); nl = wrapped.count("\n") + 1
+    w = 0.13 * min(16, max(len(l) for l in wrapped.split("\n"))) + 0.4; h = 0.32 * nl + 0.35
+    boxm(sc, "bg", (0, 0, -0.03), (w, h, 0.06), cmat((0.98, 0.98, 0.98), 0.4), 0.12, root)
+    tl = cone(sc, "tail", 0.18, 0.0, 0.35, (-w * 0.25, -h / 2 - 0.12, -0.03), (math.radians(90), 0, math.radians(180)), cmat((0.98, 0.98, 0.98), 0.4), root, 3, False)
+    tl.scale = (1, 0.2, 1)
+    text_ob(sc, wrapped, 0.27, (0, 0, 0.02), (0.05, 0.05, 0.08), rot=(0, 0, 0), parent=root)
+    root.scale = (scale,) * 3
+    return root
+
+def shot_pets(sc, p, f0, f1):
+    """Dog and cat in a living room. who: dog|cat|both  event: none|talk  bubble: "text" """
+    w = bpy.data.worlds[sc.world.name]; w.node_tree.nodes["Background"].inputs[0].default_value = (0.5, 0.45, 0.4, 1)
+    w.node_tree.nodes["Background"].inputs[1].default_value = 0.4
+    floor = plane(sc, "floor", 40); fm, FN, FL = mat("wood"); fb = FN["Principled BSDF"]
+    wv = node(FN, "ShaderNodeTexWave", Scale=1.2, Distortion=4.0); wr = ramp(FN, [(0.2, (0.3, 0.16, 0.07)), (0.8, (0.45, 0.26, 0.12))])
+    FL.new(wv.outputs["Fac"], wr.inputs[0]); FL.new(wr.outputs[0], fb.inputs["Base Color"]); fb.inputs["Roughness"].default_value = 0.4
+    floor.data.materials.append(fm)
+    wall = plane(sc, "wall", 40, (0, 6, 0)); wall.rotation_euler = (math.radians(90), 0, 0)
+    wall.data.materials.append(cmat((0.55, 0.62, 0.58), 0.9))
+    sofa = cmat((0.18, 0.28, 0.5), 0.8)
+    boxm(sc, "sofa", (0, 4.6, 0.6), (5, 1.4, 1.2), sofa, 0.15); boxm(sc, "back", (0, 5.3, 1.4), (5, 0.4, 1.6), sofa, 0.15)
+    boxm(sc, "rug", (0, 1.2, 0.01), (5.5, 3.5, 0.02), cmat((0.6, 0.25, 0.2), 1.0))
+    win = plane(sc, "window", 1, (-3.2, 5.95, 2.6)); win.rotation_euler = (math.radians(90), 0, 0); win.scale = (2.2, 1.8, 1)
+    win.data.materials.append(pmat("win", (1, 0.95, 0.8), 0.5, 0, 3))
+    lamp = bpy.data.lights.new("lamp", "AREA"); lamp.energy = 900; lamp.size = 5
+    lo = link(sc, bpy.data.objects.new("lamp", lamp)); lo.location = (2, -3, 5); lo.rotation_euler = (math.radians(35), 0, math.radians(20))
+    sun(sc, 1.5, rot=(math.radians(60), 0, math.radians(200)), color=(1, 0.9, 0.75))
+    rng = random.Random(4); who = p.get("who", "both")
+    pets = []
+    if who in ("dog", "both"): pets.append(pet(sc, "dog", (-0.9 if who == "both" else 0, 1.0, 0), rng))
+    if who in ("cat", "both"): pets.append(pet(sc, "cat", (1.0 if who == "both" else 0, 0.6, 0), rng))
+    for root, head, jaw in pets:
+        root.rotation_euler[2] = math.pi + (0.35 if root.location.x < 0 else -0.35)
+        noise_mod(head, "rotation_euler", 2, scale=25, strength=0.25)
+        noise_mod(head, "rotation_euler", 0, scale=30, strength=0.12)
+    at = f0 + int((f1 - f0) * p.get("at", 0.2))
+    if p.get("event") == "talk" and pets:
+        for k, (root, head, jaw) in enumerate(pets):
+            fr = at + k * int(FPS * 0.15); r2 = random.Random(k)
+            jaw.keyframe_insert("rotation_euler", index=0, frame=fr)
+            while fr < f1 - 3:
+                jaw.rotation_euler[0] = r2.uniform(0.25, 0.5); jaw.keyframe_insert("rotation_euler", index=0, frame=fr + 2)
+                jaw.rotation_euler[0] = 0.0; jaw.keyframe_insert("rotation_euler", index=0, frame=fr + 4)
+                fr += r2.choice((4, 5, 6, 9))
+        if p.get("bubble"):
+            hx = pets[0][0].location.x
+            b = bubble(sc, p["bubble"], (hx * 0.4, 0.2, 2.45), 0.75)
+            b.keyframe_insert("scale", frame=at); b.scale = (0.001,) * 3; b.keyframe_insert("scale", frame=at - 1)
+            b.scale = (0.001,) * 3; b.keyframe_insert("scale", frame=f0)
+    cam, tgt = camera(sc, (0, -4.5, 1.6), target=(0, 0.8, 1.15), lens=32)
+    cam_move(cam, f0, f1, (0.4, -5.0, 1.7), (-0.2, -4.0, 1.5))
+
+def shot_chat(sc, p, f0, f1):
+    """A phone showing a group chat; messages pop in one by one.
+    title: "Group name"  messages: [{"from": "Napoleon", "text": "..."}, ...] (max 5)"""
+    star_world(sc, 1.0, tint=tuple(c * 0.01 for c in ACCENT))
+    phone = empty(sc, "phone", (0, 0, 0)); phone.rotation_euler = (math.radians(90), 0, 0)
+    boxm(sc, "body", (0, 0, -0.08), (3.3, 6.6, 0.16), cmat((0.05, 0.05, 0.06), 0.25), 0.25, phone).data.materials[0] = pmat("ph", (0.04, 0.04, 0.05), 0.2, 0.8)
+    boxm(sc, "screen", (0, 0, 0.005), (3.05, 6.3, 0.01), pmat("scr", (0.012, 0.012, 0.018), 1.0, 0, 1.0), 0.18, phone)
+    boxm(sc, "header", (0, 2.75, 0.02), (3.05, 0.8, 0.012), pmat("hdr", (0.05, 0.05, 0.07), 1.0, 0, 1.0), 0.0, phone)
+    text_ob(sc, p.get("title", "Group chat")[:22], 0.24, (0, 2.75, 0.035), (1, 1, 1), F_BOLD, rot=(0, 0, 0), parent=phone, emit=1.5)
+    msgs = (p.get("messages") or [{"from": "?", "text": "..."}])[:5]
+    senders = []
+    for m in msgs:
+        if m.get("from") not in senders: senders.append(m.get("from"))
+    palette = [ACCENT, (0.25, 0.55, 1.0), (0.3, 0.8, 0.45), (0.95, 0.45, 0.3), (0.7, 0.45, 0.95)]
+    y = 2.15
+    n = len(msgs); start = f0 + int(FPS * 0.3); step = max(6, int((f1 - start - FPS * 0.5) / max(1, n)))
+    for i, m in enumerate(msgs):
+        si = senders.index(m.get("from")); right = si == 0
+        wrapped = wrap_text(m.get("text", ""), 20); nl = wrapped.count("\n") + 1
+        h = 0.27 * nl + 0.5; wdt = min(2.5, 0.13 * max(len(l) for l in wrapped.split("\n")) + 0.4)
+        x = (1.4 - wdt / 2) if right else (-1.4 + wdt / 2)
+        col = palette[si % len(palette)]
+        bub = empty(sc, "msg", (x, y - h / 2, 0.03)); bub.parent = phone
+        bg = (col if right else (0.2, 0.2, 0.24))
+        boxm(sc, "mbg", (0, 0, 0), (wdt, h, 0.02), pmat("mb", bg, 0.4, 0, 0.9), 0.1, bub)
+        text_ob(sc, (m.get("from") or "")[:18], 0.17, (-wdt / 2 + 0.15, h / 2 - 0.18, 0.02), col if not right else (0.1, 0.1, 0.1), F_BOLD, "LEFT", 1.5, (0, 0, 0), bub)
+        text_ob(sc, wrapped, 0.2, (-wdt / 2 + 0.15, -0.1, 0.02), (1, 1, 1) if not right else (0.05, 0.05, 0.05), F_SEMI, "LEFT", 1.2, (0, 0, 0), bub)
+        fr = start + i * step
+        bub.scale = (0.001,) * 3; bub.keyframe_insert("scale", frame=fr - 1)
+        bub.scale = (1.08,) * 3; bub.keyframe_insert("scale", frame=fr + 3)
+        bub.scale = (1, 1, 1); bub.keyframe_insert("scale", frame=fr + 6)
+        y -= h + 0.18
+    cam, tgt = camera(sc, (0, -11, 0), lens=50)
+    phone.keyframe_insert("rotation_euler", frame=f0)
+    phone.rotation_euler = (math.radians(90), math.radians(-6), math.radians(8)); phone.keyframe_insert("rotation_euler", frame=f1)
+    cam_move(cam, f0, f1, (0.3, -11.8, 0.3), (0, -10.6, 0))
+    li = bpy.data.lights.new("key", "AREA"); li.energy = 500; li.size = 6
+    lo = link(sc, bpy.data.objects.new("key", li)); lo.location = (3, -5, 4); lo.rotation_euler = (math.radians(50), 0, math.radians(30))
+
+def tree(sc, loc, rng, leaf_m, trunk_m):
+    root = empty(sc, "tree", loc); h = rng.uniform(3, 6)
+    cone(sc, "trunk", 0.2, 0.14, h * 0.5, (0, 0, h * 0.25), m=trunk_m, parent=root, seg=8)
+    for k in range(3):
+        r = (1.5 - 0.35 * k) * h / 5
+        cone(sc, "leaf", r, 0.0, h * 0.45, (0, 0, h * (0.45 + 0.2 * k)), m=leaf_m, parent=root, seg=10)
+    return root, h
+
+def shot_fire(sc, p, f0, f1):
+    """Forest. event: none|ignite (flames spread through the trees)"""
+    sky, bg = sky_world(sc, sun_elev=math.radians(12), sun_rot=math.radians(200), strength=0.35)
+    sun(sc, 2.0, rot=(math.radians(70), 0, math.radians(200)), color=(1, 0.85, 0.7))
+    day_ground(sc, (0.14, 0.22, 0.07))
+    rng = random.Random(9)
+    leaf_ms = [cmat((0.03, 0.18 + rng.uniform(0, 0.1), 0.05), 0.8) for _ in range(3)]
+    trunk = cmat((0.2, 0.12, 0.06), 0.9)
+    trees = []
+    for _ in range(110):
+        x, y = rng.uniform(-22, 22), rng.uniform(-4, 40)
+        if abs(x) < 1.5 and y < 6: continue
+        trees.append(tree(sc, (x, y, 0), rng, rng.choice(leaf_ms), trunk))
+    cam, tgt = camera(sc, (0, -14, 4), target=(0, 10, 3), lens=28)
+    cam_move(cam, f0, f1, (1, -15, 4.5), (-1, -11, 3.6))
+    if p.get("event") == "ignite":
+        at = f0 + int((f1 - f0) * p.get("at", 0.3))
+        flame_ms = [pmat("flame", (1.0, 0.08, 0.0), 0.5, 0, 0.9), pmat("flame2", (1.0, 0.22, 0.0), 0.5, 0, 1.1),
+                    pmat("core", (1.0, 0.4, 0.02), 0.5, 0, 1.4)]
+        for fm_ in flame_ms:  # pure glow: no lighting on the flames themselves
+            fm_.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0, 0, 0, 1)
+            fm_.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0
+        smoke_m = pmat("smoke", (0.025, 0.025, 0.025), 1.0); smoke_m.blend_method = "BLEND"
+        sb = smoke_m.node_tree.nodes["Principled BSDF"]; sb.inputs["Alpha"].default_value = 0.55
+        origin = Vector((0, 10, 0)); spread = p.get("spread", 0.045)
+        burning = sorted(trees, key=lambda t: (t[0].location - origin).length)
+        for root, h in burning:
+            fr = at + int((root.location - origin).length * FPS * spread)
+            if fr >= f1 - 4: continue
+            for k, (zf, rf, hf) in enumerate(((0.45, 0.36, 0.75), (0.75, 0.27, 0.6), (1.0, 0.17, 0.45), (0.3, 0.2, 0.35), (0.6, 0.2, 0.4))):
+                r = h * rf
+                fl = cone(sc, "fire", r, 0.0, h * hf, (rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15) - (0.25 * h if k > 2 else 0), h * zf),
+                          m=flame_ms[min(2, k)] if k < 3 else flame_ms[2], parent=root, seg=7)
+                fl.scale = (0.001,) * 3; fl.keyframe_insert("scale", frame=fr + k)
+                fl.scale = (1, 1, 1); fl.keyframe_insert("scale", frame=fr + k + int(FPS * 0.5))
+                noise_mod(fl, "scale", 2, scale=2.5, strength=0.7)
+                noise_mod(fl, "scale", 0, scale=3.0, strength=0.3)
+            if rng.random() < 0.22:
+                for k in range(2):
+                    sm = blob(sc, "smoke", h * 0.35, (root.location.x, root.location.y, h * 1.2), m=smoke_m, seg=16)
+                    t0 = fr + int(FPS * (0.4 + 0.5 * k))
+                    if t0 >= f1: continue
+                    sm.scale = (0.001,) * 3; sm.keyframe_insert("scale", frame=t0); sm.keyframe_insert("location", frame=t0)
+                    sm.scale = (1.6,) * 3; sm.location.z += h * 2.2; sm.location.x += rng.uniform(1, 3)
+                    sm.keyframe_insert("scale", frame=f1); sm.keyframe_insert("location", frame=f1)
+        for k in range(6):
+            li = bpy.data.lights.new("firelight", "POINT"); li.color = (1, 0.45, 0.12); li.shadow_soft_size = 3
+            lo = link(sc, bpy.data.objects.new("firelight", li)); lo.location = (rng.uniform(-12, 12), rng.uniform(2, 25), 3)
+            li.energy = 0; li.keyframe_insert("energy", frame=at); li.energy = 4000; li.keyframe_insert("energy", frame=min(f1, at + int(FPS * 1.5)))
+            noise_mod(lo, "energy", -1, scale=2, strength=1200, data=li)
+        bg.inputs["Strength"].keyframe_insert("default_value", frame=at)
+        bg.inputs["Strength"].default_value = 0.04; bg.inputs["Strength"].keyframe_insert("default_value", frame=min(f1, at + int(FPS * 2)))
+        sl = [o for o in sc.objects if o.type == "LIGHT" and o.data.type == "SUN"][0]
+        sl.data.keyframe_insert("energy", frame=at); sl.data.energy = 0.3; sl.data.keyframe_insert("energy", frame=min(f1, at + int(FPS * 2)))
+
+def shot_underwater(sc, p, f0, f1):
+    """Coral reef seen underwater. event: none|clear (murky water turns crystal clear)|murky"""
+    w = sc.world; N, L = w.node_tree.nodes, w.node_tree.links
+    tc = N.new("ShaderNodeTexCoord"); sep = N.new("ShaderNodeSeparateXYZ"); L.new(tc.outputs["Generated"], sep.inputs[0])
+    wr = ramp(N, [(0.35, (0.0, 0.02, 0.05)), (0.8, (0.03, 0.22, 0.35))]); L.new(sep.outputs["Z"], wr.inputs[0])
+    L.new(wr.outputs[0], N["Background"].inputs["Color"]); N["Background"].inputs["Strength"].default_value = 1.0
+    li = sun(sc, 2.2, rot=(math.radians(10), 0, 0), color=(0.55, 0.85, 1.0))
+    # floor with moving caustics
+    fl = plane(sc, "seabed", 140, (0, 20, 0), 100)
+    for v in fl.data.vertices:
+        v.co.z = 0.6 * math.sin(v.co.x * 0.3) * math.cos(v.co.y * 0.25) + random.uniform(-0.05, 0.05)
+    fl.data.polygons.foreach_set("use_smooth", [True] * len(fl.data.polygons))
+    m, MN, ML = mat("seabed"); b = MN["Principled BSDF"]
+    vor = MN.new("ShaderNodeTexVoronoi"); vor.voronoi_dimensions = "4D"; vor.feature = "SMOOTH_F1"
+    vor.inputs["Scale"].default_value = 0.9
+    tcm = MN.new("ShaderNodeTexCoord"); ML.new(tcm.outputs["Object"], vor.inputs["Vector"])
+    vor.inputs["W"].default_value = 0; vor.inputs["W"].keyframe_insert("default_value", frame=f0)
+    vor.inputs["W"].default_value = (f1 - f0) / FPS * 0.6; vor.inputs["W"].keyframe_insert("default_value", frame=f1)
+    cr = ramp(MN, [(0.0, (0.9, 0.95, 1.0)), (0.25, (0, 0, 0))]); ML.new(vor.outputs["Distance"], cr.inputs[0])
+    ML.new(cr.outputs[0], b.inputs["Emission Color"]); b.inputs["Emission Strength"].default_value = 0.2
+    b.inputs["Base Color"].default_value = (0.32, 0.27, 0.18, 1); fl.data.materials.append(m)
+    rng = random.Random(21)
+    coral_cols = [(0.95, 0.35, 0.45), (1.0, 0.6, 0.2), (0.6, 0.3, 0.85), (0.95, 0.85, 0.3), (0.2, 0.75, 0.7)]
+    for _ in range(70):
+        x, y = rng.uniform(-14, 14), rng.uniform(2, 45); col = cmat(rng.choice(coral_cols), 0.6)
+        kind = rng.random()
+        if kind < 0.4:
+            for k in range(rng.randint(3, 6)):
+                h = rng.uniform(0.6, 1.8)
+                cone(sc, "coral", 0.12, 0.07, h, (x + rng.uniform(-0.4, 0.4), y + rng.uniform(-0.4, 0.4), h / 2), (rng.uniform(-0.4, 0.4), rng.uniform(-0.4, 0.4), 0), col, seg=8)
+        elif kind < 0.75:
+            r = rng.uniform(0.5, 1.2); blob(sc, "brain", r, (x, y, r * 0.4), (1, 1, 0.7), col, seg=16)
+        else:
+            h = rng.uniform(2, 4.5)
+            sw = cone(sc, "weed", 0.08, 0.02, h, (x, y, h / 2), m=cmat((0.1, 0.5, 0.15), 0.6), seg=6)
+            noise_mod(sw, "rotation_euler", 0, scale=20, strength=0.25)
+    fish_cols = [(1.0, 0.55, 0.1), (0.95, 0.9, 0.2), (0.2, 0.5, 1.0), (0.95, 0.95, 0.95)]
+    for s_ in range(4):
+        center = Vector((rng.uniform(-6, 6), rng.uniform(6, 22), rng.uniform(2.5, 5)))
+        col = cmat(rng.choice(fish_cols), 0.3); school = empty(sc, "school", center)
+        for _ in range(14):
+            f = empty(sc, "fish", (rng.uniform(-1.5, 1.5), rng.uniform(-1.5, 1.5), rng.uniform(-0.8, 0.8))); f.parent = school
+            blob(sc, "fb", 0.22, (0, 0, 0), (0.45, 1, 0.7), col, f, 12)
+            tl = cone(sc, "ft", 0.15, 0.0, 0.25, (0, -0.28, 0), (math.radians(-90), 0, 0), col, f, 4, False); tl.scale = (0.3, 1, 1)
+            cycle_keys(tl, "rotation_euler", 2, [(1, -0.4), (4, 0.4), (7, -0.4)])
+        d = rng.choice((-1, 1))
+        school.rotation_euler[2] = 0; school.keyframe_insert("rotation_euler", index=2, frame=f0)
+        school.rotation_euler[2] = d * 0.8; school.keyframe_insert("rotation_euler", index=2, frame=f1)
+        school.keyframe_insert("location", frame=f0); school.location.x += d * 3; school.keyframe_insert("location", frame=f1)
+    whale = empty(sc, "whale", (8, 55, 9)); wm = cmat((0.2, 0.24, 0.3), 0.6)
+    blob(sc, "wb", 3.0, (0, 0, 0), (0.7, 2.4, 0.6), wm, whale, 24)
+    cone(sc, "wt", 1.8, 0.0, 2.0, (0, -7.2, 0), (math.radians(-90), 0, 0), wm, whale, 4, False).scale = (1.6, 1, 0.25)
+    whale.rotation_euler[2] = math.radians(70)
+    whale.keyframe_insert("location", frame=f0); whale.location.x -= 8; whale.keyframe_insert("location", frame=f1)
+    # fog via mist pass composited over the image
+    vl = sc.view_layers[0]; vl.use_pass_mist = True
+    ms = w.mist_settings; ms.start = 0.5; ms.falloff = "QUADRATIC"
+    sc.use_nodes = True; nt = sc.node_tree
+    for n_ in list(nt.nodes): nt.nodes.remove(n_)
+    rl = nt.nodes.new("CompositorNodeRLayers"); rl.scene = sc
+    mix = nt.nodes.new("CompositorNodeMixRGB"); mix.inputs[2].default_value = (0.01, 0.12, 0.2, 1)
+    comp = nt.nodes.new("CompositorNodeComposite")
+    nt.links.new(rl.outputs["Mist"], mix.inputs[0]); nt.links.new(rl.outputs["Image"], mix.inputs[1]); nt.links.new(mix.outputs[0], comp.inputs[0])
+    ev = p.get("event", "none"); at = f0 + int((f1 - f0) * p.get("at", 0.35))
+    murky, clear = 10.0, 160.0
+    ms.depth = clear if ev in ("none", "murky") else murky
+    if ev == "clear":
+        ms.keyframe_insert("depth", frame=at); ms.depth = clear; ms.keyframe_insert("depth", frame=min(f1, at + int(FPS * 1.6)))
+    elif ev == "murky":
+        ms.keyframe_insert("depth", frame=at); ms.depth = murky; ms.keyframe_insert("depth", frame=min(f1, at + int(FPS * 1.6)))
+    cam, tgt = camera(sc, (0, -6, 3.2), target=(0, 12, 2.5), lens=24)
+    cam_move(cam, f0, f1, (0.5, -6.5, 3.3), (-0.5, -2.5, 3.0))
+
+
 SHOTS = {"earth": shot_earth, "space": shot_space, "ocean": shot_ocean, "night": shot_night,
-         "city": shot_city, "impact": shot_impact, "title": shot_title}
+         "city": shot_city, "impact": shot_impact, "title": shot_title,
+         "crowd": shot_crowd, "insects": shot_insects, "pets": shot_pets, "chat": shot_chat,
+         "fire": shot_fire, "underwater": shot_underwater}
 
 # ------------------------------------------------------------------ main
 os.makedirs(OUT, exist_ok=True)

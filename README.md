@@ -21,7 +21,8 @@ Faceless 3D "what if" Shorts that make and upload themselves: 3 a day, free voic
 
 ## Script rules (for the daily writer)
 - Format: see `scripts/example.json`. Each scene has `say` (narration) and `visual` (a 3D shot).
-  Shot types and events are listed at the top of `scene3d.py`: earth, space, ocean, night, city, impact, title.
+  Shot types and events are listed at the top of `scene3d.py`: earth, space, ocean, night, city, impact, title,
+  underwater, insects, pets, crowd, chat, fire.
   Pick the shot that best shows each line; use `title` (3D text, 2-5 words) when nothing fits.
   Use an event (moon_vanish, tide_out, flood, ...) in at least 2 scenes so things visibly happen.
   Add `"publish_at": "YYYY-MM-DDTHH:MM:00Z"`.

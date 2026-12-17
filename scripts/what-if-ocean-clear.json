@@ -1,0 +1,23 @@
+{
+  "id": "what-if-ocean-clear",
+  "title": "What If the Ocean Turned Completely Clear? 🌊 #shorts",
+  "description": "Every ocean on Earth turns crystal clear overnight. It sounds beautiful, but the reason the sea is cloudy is what keeps us breathing.\n\n#shorts #whatif #ocean #science #plankton",
+  "tags": ["what if", "ocean", "clear ocean", "plankton", "oxygen", "science", "3d animation", "shorts"],
+  "accent": "#4fd1ff",
+  "scenes": [
+    {"say": "What if, overnight, every ocean on Earth turned completely clear?",
+     "visual": {"shot": "underwater", "event": "clear", "at": 0.45}},
+    {"say": "From a boat, you could watch reefs, fish, and even whales gliding far below you.",
+     "visual": {"shot": "underwater"}},
+    {"say": "But the ocean is cloudy for a reason. A big part of that haze is plankton, trillions of tiny drifting living things.",
+     "visual": {"shot": "underwater", "event": "murky", "at": 0.5}},
+    {"say": "And here's the twist. Plankton make about half of the oxygen we breathe.",
+     "visual": {"shot": "title", "text": "Half our oxygen"}},
+    {"say": "If clear means they're gone, the ocean's food chain collapses, from tiny fish all the way up to whales.",
+     "visual": {"shot": "underwater", "at": 0.5}},
+    {"say": "And even perfectly clear water absorbs sunlight. The deep sea would still be pitch black.",
+     "visual": {"shot": "night", "moon": false}},
+    {"say": "Crystal clear oceans sound beautiful. They might be a disaster. Follow for more what ifs.",
+     "visual": {"shot": "ocean"}}
+  ]
+}
